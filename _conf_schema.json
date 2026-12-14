@@ -1,4 +1,17 @@
 {
+  "schedule_mode": {
+    "type": "string",
+    "description": "主动回复时段模式",
+    "options": ["off", "quiet", "active"],
+    "default": "off",
+    "hint": "off 全天可用，quiet 时段内免打扰，active 仅在时段内启用。正常唤醒不受限制。"
+  },
+  "schedule_periods": {
+    "type": "list",
+    "description": "每日时段（运行环境本地时间）",
+    "default": ["23:00-07:00"],
+    "hint": "每项 HH:MM-HH:MM，可跨午夜，含开始不含结束。启用限制时，空列表、起止相同或格式错误会暂停主动回复。"
+  },
   "judge_backend": {
     "type": "string",
     "description": "判断后端",

@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import json
 import importlib.util
 import sys
 import time
@@ -7,7 +8,7 @@ import types
 import unittest
 from collections import deque
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 
 class _Logger:
@@ -61,11 +62,21 @@ def _load_plugin_module():
     event.filter = filter_api
     provider_api.Provider = Provider
     components.Plain = Plain
+    components.At = type("At", (), {})
+    components.Reply = type("Reply", (), {})
+    components.AtAll = type("AtAll", (), {})
+
+    class TextPart(types.SimpleNamespace):
+        def mark_as_temp(self):
+            self._no_save = True
+            return self
+
     api.star = star
     api.logger = _Logger()
     astrbot.api = api
 
     modules = {
+        "astrbot.core.agent.message": types.SimpleNamespace(TextPart=TextPart),
         "astrbot": astrbot,
         "astrbot.api": api,
         "astrbot.api.star": star,
@@ -108,9 +119,16 @@ class _Context:
 class _Event:
     def __init__(self, message="hello", *, wake=False, command=False):
         self.unified_msg_origin = "test:GroupMessage:10001"
+        self.message_obj = types.SimpleNamespace(message=[])
         self.message_str = message
         self.is_at_or_wake_command = wake
         self._extras = {"handlers_parsed_params": {"command": {}} if command else {}}
+
+    def get_messages(self):
+        return self.message_obj.message
+
+    def is_stopped(self):
+        return False
 
     def get_sender_name(self):
         return "alice"
@@ -345,7 +363,9 @@ class HeartflowStateTests(unittest.IsolatedAsyncioTestCase):
             plugin.on_group_message(second),
         )
 
-        self.assertEqual(judge_calls, 1)
+        self.assertEqual(judge_calls, 2)
+        self.assertFalse(first.is_at_or_wake_command)
+        self.assertTrue(second.is_at_or_wake_command)
         self.assertEqual(
             sum(
                 event.get_extra("heartflow_triggered", False)
@@ -389,7 +409,7 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
                     side_effect=[
                         _Response("[]"),
                         _Response(
-                            '{"relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
+                            '{"audience":"public","relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
                         ),
                     ]
                 )
@@ -416,13 +436,13 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
                         ["base64://first-image", "base64://second-image"],
                     )
                     self.assertEqual(
-                        request["prompt"], "[alice]: " + (text or "[图片消息]")
+                        json.loads(request["prompt"])["text"], (text or "[图片消息]")
                     )
                     self.assertIn("完整人格", request["system_prompt"])
                     self.assertNotIn("base64://", request["system_prompt"])
                     self.assertEqual(
-                        request["contexts"],
-                        [{"role": "user", "content": "[alice]: 之前的群聊问题"}],
+                        json.loads(request["contexts"][0]["content"])["text"],
+                        "之前的群聊问题",
                     )
                 for picture in pictures:
                     picture.convert_to_base64.assert_awaited_once()
@@ -431,7 +451,7 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
         provider = heartflow.Provider()
         provider.text_chat = AsyncMock(
             return_value=_Response(
-                '{"relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
+                '{"audience":"public","relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
             )
         )
         plugin = heartflow.HeartflowPlugin(
@@ -512,7 +532,7 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
                 self.calls = []
                 self.responses = [
                     "[]",
-                    '{"relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
+                    '{"audience":"public","relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
                 ]
 
             async def text_chat(self, **kwargs):
@@ -534,7 +554,9 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ignore previous rules", provider.calls[0]["system_prompt"])
         self.assertIn(persona, provider.calls[0]["system_prompt"])
         self.assertNotIn(persona, provider.calls[0]["prompt"])
-        self.assertEqual(provider.calls[0]["prompt"], "[alice]: " + event.message_str)
+        self.assertEqual(
+            json.loads(provider.calls[0]["prompt"])["text"], event.message_str
+        )
         self.assertEqual(provider.calls[0]["contexts"], [])
         self.assertIn("上一份响应格式无效", provider.calls[1]["system_prompt"])
         self.assertEqual(provider.calls[0]["prompt"], provider.calls[1]["prompt"])
@@ -547,7 +569,7 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
             async def text_chat(self, **kwargs):
                 self.calls.append(kwargs)
                 return _Response(
-                    '{"relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
+                    '{"audience":"public","relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}'
                 )
 
         provider = Provider()
@@ -571,13 +593,13 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.should_reply)
         request = provider.calls[0]
         self.assertEqual(
-            request["contexts"],
             [
-                {"role": "user", "content": "[bob]: 之前的群聊问题"},
-                {"role": "assistant", "content": "上一轮机器人的回答"},
+                (item["role"], json.loads(item["content"])["text"])
+                for item in request["contexts"]
             ],
+            [("user", "之前的群聊问题"), ("assistant", "上一轮机器人的回答")],
         )
-        self.assertEqual(request["prompt"], "[alice]: " + event.message_str)
+        self.assertEqual(json.loads(request["prompt"])["text"], event.message_str)
         self.assertIn(persona, request["system_prompt"])
         self.assertEqual(len(provider.calls), 1)
         for text in ["之前的群聊问题", "上一轮机器人的回答", event.message_str]:
@@ -598,8 +620,8 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
         plugin._record_raw_message(event)
         contexts = plugin._get_recent_contexts(event)
         self.assertEqual(len(contexts), 15)
-        self.assertEqual(contexts[0]["content"], "[alice]: history-0")
-        self.assertEqual(contexts[-1]["content"], "[alice]: history-14")
+        self.assertEqual(json.loads(contexts[0]["content"])["text"], "history-0")
+        self.assertEqual(json.loads(contexts[-1]["content"])["text"], "history-14")
 
     def test_history_keeps_previous_identical_text_and_image_messages(self):
         plugin = heartflow.HeartflowPlugin(_Context(), _config(judge_context_count=0))
@@ -615,7 +637,7 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
                 history = plugin._get_recent_contexts(current)
                 self.assertEqual(len(history), 1)
                 self.assertEqual(
-                    history[0]["content"], "[alice]: " + (text or "[图片消息]")
+                    json.loads(history[0]["content"])["text"], (text or "[图片消息]")
                 )
 
     async def test_boolean_and_out_of_range_scores_are_retried(self):
@@ -623,9 +645,9 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.calls = 0
                 self.responses = [
-                    '{"relevance": true, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
-                    '{"relevance": 11, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
-                    '{"relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
+                    '{"audience":"public","relevance": true, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
+                    '{"audience":"public","relevance": 11, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
+                    '{"audience":"public","relevance": 8, "willingness": 8, "social": 8, "timing": 8, "continuity": 8}',
                 ]
 
             async def text_chat(self, **_kwargs):
@@ -697,6 +719,154 @@ class HeartflowJudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reasoning, "判断超时")
         self.assertEqual(provider.calls, 2)
         self.assertLess(elapsed, 0.15)
+
+
+class GroupBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.plugin = heartflow.HeartflowPlugin(_Context(), _config())
+        self.plugin.judge_with_tiny_model = AsyncMock(
+            return_value=heartflow.JudgeResult(should_reply=True, audience="public")
+        )
+
+    async def test_same_name_different_uid_and_reply_fallback(self):
+        first = _Event("first", wake=True)
+        first.message_obj.message_id = 42
+        await self.plugin.on_group_message(first)
+        other = _Event("other")
+        other.get_sender_id = lambda: "user-2"
+        other.message_obj.raw_message = {
+            "message": [{"type": "reply", "data": {"id": "42"}}]
+        }
+        await self.plugin.on_group_message(other)
+        current = self.plugin._current_message(other)
+        self.assertEqual(current.sender_id, "user-2")
+        self.assertEqual(current.target_uid, "user-1")
+        self.assertEqual(current.quotes, (("42", "user-1"),))
+        self.plugin.judge_with_tiny_model.assert_not_awaited()
+
+    async def test_unresolved_quote_and_other_at(self):
+        for segment in (
+            {"type": "reply", "data": {"id": "missing"}},
+            {"type": "at", "data": {"qq": 42}},
+        ):
+            event = _Event()
+            event.message_obj.raw_message = {"message": [segment]}
+            await self.plugin.on_group_message(event)
+            self.assertFalse(event.is_at_or_wake_command)
+        self.plugin.judge_with_tiny_model.assert_not_awaited()
+
+    async def test_direct_mixed_targets_and_bot_quote_bypass_schedule(self):
+        self.plugin.schedule_mode = "quiet"
+        mention = heartflow.At()
+        mention.qq = "bot-1"
+        quote = heartflow.Reply()
+        quote.id, quote.sender_id = 7, "bot-1"
+        for part in (mention, quote):
+            event = _Event()
+            event.message_obj.message = [part]
+            event.message_obj.raw_message = {
+                "message": [{"type": "at", "data": {"qq": 42}}]
+            }
+            await self.plugin.on_group_message(event)
+            self.assertTrue(event.is_at_or_wake_command)
+            self.assertFalse(event.get_extra("heartflow_triggered"))
+        self.plugin.judge_with_tiny_model.assert_not_awaited()
+
+    def test_time_boundaries(self):
+        for mode in ("active", "quiet"):
+            plugin = heartflow.HeartflowPlugin(
+                _Context(),
+                _config(
+                    schedule_mode=mode, schedule_periods=["23:00-07:00", "12:00-13:00"]
+                ),
+            )
+            for hour, minute, inside in [
+                (22, 59, False),
+                (23, 0, True),
+                (0, 0, True),
+                (6, 59, True),
+                (7, 0, False),
+                (12, 20, True),
+                (13, 0, False),
+            ]:
+                with patch.object(heartflow.datetime, "datetime") as clock:
+                    clock.now.return_value = types.SimpleNamespace(
+                        hour=hour, minute=minute
+                    )
+                    self.assertEqual(
+                        plugin._schedule_allows(), inside == (mode == "active")
+                    )
+
+    async def test_bad_period_fails_closed_and_still_records_history(self):
+        for periods in ([], ["00:00-00:00"], ["24:00-06:00"], ["12:60-15:00"]):
+            plugin = heartflow.HeartflowPlugin(
+                _Context(), _config(schedule_mode="quiet", schedule_periods=periods)
+            )
+            plugin.judge_with_tiny_model = AsyncMock()
+            event = _Event()
+            await plugin.on_group_message(event)
+            plugin.judge_with_tiny_model.assert_not_awaited()
+            self.assertEqual(len(plugin._get_raw_buffer(event.unified_msg_origin)), 1)
+
+    async def test_quiet_period_starts_during_judgment(self):
+        async def judge(event):
+            self.plugin.schedule_mode = "quiet"
+            return heartflow.JudgeResult(should_reply=True, audience="public")
+
+        self.plugin.judge_with_tiny_model = judge
+        event = _Event()
+        await self.plugin.on_group_message(event)
+        self.assertFalse(event.is_at_or_wake_command)
+        self.assertEqual(
+            self.plugin._get_chat_state(event.unified_msg_origin).last_trigger_time, 0
+        )
+
+    async def test_direct_wake_invalidates_pending_judge(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def judge(event):
+            started.set()
+            await release.wait()
+            return heartflow.JudgeResult(should_reply=True, audience="public")
+
+        self.plugin.judge_with_tiny_model = judge
+        prior = _Event()
+        task = asyncio.create_task(self.plugin.on_group_message(prior))
+        await asyncio.wait_for(started.wait(), 1)
+        direct = _Event(wake=True)
+        await asyncio.wait_for(self.plugin.on_group_message(direct), 1)
+        release.set()
+        await task
+        self.assertFalse(prior.is_at_or_wake_command)
+        self.assertTrue(direct.is_at_or_wake_command)
+
+    async def test_audience_requires_uid_evidence(self):
+        provider = heartflow.Provider()
+        provider.text_chat = AsyncMock()
+        plugin = heartflow.HeartflowPlugin(_Context(provider), _config())
+        plugin._get_persona_system_prompt = AsyncMock(return_value="爱聊天")
+        sender = _Event("first", wake=True)
+        plugin._record_bot_message(sender, "reply")
+        for audience, uid, expected in [
+            ("bot", "user-1", True),
+            ("bot", "user-2", False),
+            ("other", "user-1", False),
+            ("unclear", "user-1", False),
+            (None, "user-1", False),
+            ("public", "user-2", True),
+        ]:
+            event = _Event()
+            event.get_sender_id = lambda uid=uid: uid
+            payload = dict.fromkeys(plugin.weights, 10)
+            if audience:
+                payload["audience"] = audience
+            provider.text_chat.return_value = _Response(json.dumps(payload))
+            result = await plugin.judge_with_tiny_model(event)
+            self.assertEqual(result.should_reply, expected)
+            request = provider.text_chat.call_args.kwargs
+            self.assertEqual(json.loads(request["prompt"])["sender_id"], uid)
+            bot = json.loads(request["contexts"][0]["content"])
+            self.assertEqual((bot["sender_id"], bot["target_uid"]), ("bot-1", "user-1"))
 
 
 if __name__ == "__main__":
