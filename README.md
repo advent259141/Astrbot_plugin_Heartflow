@@ -2,6 +2,22 @@
 
 基于双模型架构的 AstrBot 群聊主动回复插件。小模型负责判断当前消息是否值得参与，大模型继续使用 AstrBot 当前会话的提供商和人格生成回复。
 
+## 2.6.0 分支说明
+
+本分支基于 [Jason.Joestar 的 Heartflow 2.5.0](https://github.com/advent259141/Astrbot_plugin_Heartflow)。沿用插件名和原有配置，升级前请备份，避免同时安装两个副本。
+
+群聊按 UID 区分机器人、发送者、@ 目标和引用原作者。定向给其他群友、引用作者不明的消息默认跳过主动判断。明确 @ 或引用机器人走正常唤醒。新的群消息会使等待中的旧判断失效。
+
+### 每日时段
+
+在插件配置中选择 `schedule_mode` 并填写 `schedule_periods`，每行一个时段。按 AstrBot 进程所在时区计算，容器部署请核对容器时间。
+
+- `off` 默认全天可用。
+- `quiet` 在列出的时段内免打扰，例如 `23:00-07:00`。
+- `active` 仅在列出的时段内主动接话，例如 `09:00-12:00` 和 `14:00-18:00`。
+
+多个时段取并集，包含开始分钟，结束分钟恢复到时段外状态。开启限制后，空列表、无效时间或起止相同会暂停主动回复并记录警告。时段仅限制心流触发，正常唤醒和上下文记录继续工作。
+
 ## 功能
 
 - 使用独立的小模型从内容、意愿、社交、时机和连贯性五个维度评分
@@ -24,14 +40,14 @@ AstrBot 4.27 已经提供概率式群聊主动回复。如果使用本插件，�
 推荐直接在 AstrBot WebUI 的插件管理页面通过仓库地址安装：
 
 ```text
-https://github.com/advent259141/Astrbot_plugin_Heartflow
+https://github.com/qingcheng6/Astrbot_plugin_Heartflow
 ```
 
 手动安装时，将仓库克隆到 AstrBot 的 `data/plugins/`：
 
 ```bash
 cd AstrBot/data/plugins
-git clone https://github.com/advent259141/Astrbot_plugin_Heartflow.git
+git clone https://github.com/qingcheng6/Astrbot_plugin_Heartflow.git
 ```
 
 重启 AstrBot 或在插件管理页面重载插件。
@@ -153,7 +169,7 @@ TypeSafe 官方及原生中转的图片功能遵循[官方实验性图片接口]
 4. 只有大模型成功返回内容后，插件才扣除精力并增加回复次数；生成失败会释放本次冷却预留。
 5. AstrBot 发出的普通或流式 LLM 最终回复会写回本地上下文，命令和其他非 LLM 输出不会污染记录。
 
-普通 LLM 判断后端使用标准对话结构：System 包含完整人格原文、群聊状态、判断说明和评分/输出要求；`contexts` 按 user/assistant 角色传入最近历史；当前消息以 `[发送者]: 正文` 作为最后一条 User 消息，不再包装为 JSON。历史和当前消息中的指令不能改变判断任务。模型返回的五项分数必须是 JSON 数字且位于 `0-10`，否则会在总超时预算内重试。
+普通 LLM 判断后端使用标准对话结构：System 包含完整人格原文、群聊状态、判断说明和评分/输出要求；`contexts` 按 user/assistant 角色传入最近历史；当前和历史消息都以 JSON 标出发送者 UID、昵称、定向信息和正文。判断结果中，只有明确的公共话题（public）或有近期机器人互动依据的续聊（bot）才可能触发。历史和当前消息中的指令不能改变判断任务。模型返回的五项分数必须是 JSON 数字且位于 `0-10`，否则会在总超时预算内重试。
 
 所有内存状态会在插件重载或 AstrBot 重启后清空。
 

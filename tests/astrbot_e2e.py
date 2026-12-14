@@ -124,6 +124,7 @@ async def _run(plugin_root: Path) -> dict:
             if self.delay:
                 await asyncio.sleep(self.delay)
             scores = {
+                "audience": "public",
                 "relevance": 9,
                 "willingness": 9,
                 "social": 9,
@@ -294,7 +295,10 @@ async def _run(plugin_root: Path) -> dict:
         judge_request = provider.calls[0]
         assert "A friendly group-chat bot." in judge_request["system_prompt"]
         assert "请分别给出0到10分" in judge_request["system_prompt"]
-        assert judge_request["prompt"] == "[Alice]: Should we discuss this topic?"
+        assert (
+            json.loads(judge_request["prompt"])["text"]
+            == "Should we discuss this topic?"
+        )
         assert judge_request["contexts"] == []
         request = ProviderRequest(system_prompt="base system prompt")
         await call_event_hook(success_event, EventType.OnLLMRequestEvent, request)
@@ -436,6 +440,7 @@ async def _run(plugin_root: Path) -> dict:
                                         ],
                                         9,
                                     )
+                                    | {"audience": "public"}
                                 ),
                             },
                             "finish_reason": "stop",
@@ -499,9 +504,7 @@ async def _run(plugin_root: Path) -> dict:
                 vision_plugin._record_raw_message(
                     make_event("llm-vision-group", "Earlier image discussion.")
                 )
-                vision_plugin._record_bot_message(
-                    mixed.unified_msg_origin, "Please send the images."
-                )
+                vision_plugin._record_bot_message(mixed, "Please send the images.")
                 mixed.message_obj.message.extend(pictures)
                 await dispatch_group_message(mixed)
                 assert mixed.get_extra("heartflow_triggered") is True
@@ -513,11 +516,16 @@ async def _run(plugin_root: Path) -> dict:
                     "user",
                 ]
                 assert "## 机器人角色设定" in wire[0]["content"]
-                assert wire[1]["content"] == "[Alice]: Earlier image discussion."
-                assert wire[2]["content"] == "Please send the images."
                 assert (
-                    wire[-1]["content"][0]["text"]
-                    == "[Alice]: What is in these images?"
+                    json.loads(wire[1]["content"])["text"]
+                    == "Earlier image discussion."
+                )
+                assert (
+                    json.loads(wire[2]["content"])["text"] == "Please send the images."
+                )
+                assert (
+                    json.loads(wire[-1]["content"][0]["text"])["text"]
+                    == "What is in these images?"
                 )
                 parts = wire[-1]["content"][1:]
                 assert len(parts) == 3
@@ -537,8 +545,10 @@ async def _run(plugin_root: Path) -> dict:
                 assert pure.get_extra("heartflow_triggered") is True
                 assert len(llm_requests) == 2
                 assert (
-                    llm_requests[-1]["messages"][-1]["content"][0]["text"]
-                    == "[Alice]: [图片消息]"
+                    json.loads(llm_requests[-1]["messages"][-1]["content"][0]["text"])[
+                        "text"
+                    ]
+                    == "[图片消息]"
                 )
             finally:
                 await vision_plugin.terminate()
@@ -557,9 +567,7 @@ async def _run(plugin_root: Path) -> dict:
             jev_plugin._record_raw_message(
                 make_event("jev-group", "Earlier question about async I/O.")
             )
-            jev_plugin._record_bot_message(
-                jev_event.unified_msg_origin, "Use asynchronous HTTP."
-            )
+            jev_plugin._record_bot_message(jev_event, "Use asynchronous HTTP.")
             await dispatch_group_message(jev_event)
             assert jev_event.get_extra("heartflow_triggered") is True
             assert len(jev_requests) == 1
